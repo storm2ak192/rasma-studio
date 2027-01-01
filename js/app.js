@@ -1,5 +1,6 @@
 // app.js — UI + orchestration
 import { analyzeImage, orderStrokes } from './engine.js';
+import { lineArt, ortAvailable } from './lineart.js';
 import { SketchRenderer } from './render.js';
 import { getHandSet, HAND_OPTIONS } from './hands.js';
 import { exportMp4, exportWebm, hasWebCodecs } from './encode.js';
@@ -84,10 +85,25 @@ function handFor() {
 
 // ---------------------------------------------------------------- analysis
 async function analyzeNow() {
-  showOverlay('بنحلّل الصورة…', 'بنطلّع الخطوط والمساحات');
+  let la = null;
+  if (ortAvailable()) {
+    try {
+      const first = !state.modelReady;
+      showOverlay(first ? 'بنحمّل محرك الخطوط…' : 'بنحوّل الصورة لرسمة…',
+        first ? 'تحميل أول مرة بس (~17 ميجا) وبيتخزن بعد كده' : 'بنطلّع خطوط نظيفة من الصورة',
+        { spinner: true, bar: first });
+      await tick();
+      la = await lineArt(state.bitmap, state.quality === 'hd' ? 512 : 384, (p) => setProgress(p * 0.85));
+      state.modelReady = true;
+    } catch (e) {
+      console.warn('محرك الخطوط مش متاح، هنشتغل بالطريقة القديمة', e);
+      la = null;
+    }
+  }
+  showOverlay('بنحلّل الصورة…', 'بنرتّب الخطوط وننعّمها');
   await tick();
   const t0 = performance.now();
-  state.analysis = analyzeImage(state.bitmap, { mode: state.mode, detail: state.detail });
+  state.analysis = analyzeImage(state.bitmap, { mode: state.mode, detail: state.detail, lineArt: la });
   state.strokes = orderStrokes(state.analysis.strokes, state.order);
   const ms = Math.round(performance.now() - t0);
   hideOverlay();

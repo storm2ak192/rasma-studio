@@ -303,6 +303,23 @@ function polyLen(pts) {
  * @param {ImageBitmap|HTMLImageElement|HTMLCanvasElement} source
  * @param {{mode?:'color'|'bw'|'gray', detail?:number, workMax?:number}} opts
  */
+function otsu(hist, total) {
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = 0, thr = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > best) { best = between; thr = t; }
+  }
+  return thr;
+}
+
 export function analyzeImage(source, opts = {}) {
   const mode = opts.mode || 'color';
   const detail = Math.max(1, Math.min(10, opts.detail == null ? 6 : opts.detail));
@@ -321,33 +338,57 @@ export function analyzeImage(source, opts = {}) {
   const px = imgData.data;
   const n = ww * wh;
 
-  // grayscale
-  const gray = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const o = i * 4;
-    gray[i] = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2];
-  }
-
-  // difference of Gaussians: a pixel darker than its surroundings is a line
   const dt = Math.max(0, Math.min(1, (detail - 1) / 9));
-  const r1 = Math.max(1, Math.round(workMax / (opts.blur1 || 420)));
-  const r2 = Math.max(2, Math.round(workMax / (opts.blur2 || (130 - 40 * dt))));
-  const b1 = gaussBlur(gray, ww, wh, r1);
-  const b2 = gaussBlur(gray, ww, wh, r2);
-  const dog = new Float32Array(n);
-  for (let i = 0; i < n; i++) dog[i] = b2[i] - b1[i];
+  const bin = new Uint8Array(n);
+  let T = 0;
 
-  // thresholds from the distribution of positive response
-  const pos = [];
-  for (let i = 0; i < n; i += 5) if (dog[i] > 0) pos.push(dog[i]);
-  pos.sort((a, b) => a - b);
-  const pick = (q) => (pos.length ? pos[Math.min(pos.length - 1, Math.floor(pos.length * q))] : 0);
-  const hiK = opts.hiK || (1.35 - 0.5 * dt);
-  const hi = Math.max(2.0, pick(opts.hiQ == null ? 0.82 : opts.hiQ) * hiK);
-  const lo = Math.max(1.2, hi * 0.45);
-  const T = hi;
+  if (opts.lineArt && opts.lineArt.gray) {
+    // the ONNX line-art model already gives clean lines: just binarise them
+    const la = opts.lineArt;
+    const lc = makeCanvas(la.w, la.h);
+    const lctx = lc.getContext('2d', { willReadFrequently: true });
+    const id = lctx.createImageData(la.w, la.h);
+    for (let i = 0, m = la.w * la.h; i < m; i++) {
+      const v = la.gray[i];
+      id.data[i * 4] = v; id.data[i * 4 + 1] = v; id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255;
+    }
+    lctx.putImageData(id, 0, 0);
+    wctx.imageSmoothingEnabled = true;
+    wctx.drawImage(lc, 0, 0, ww, wh);
+    const d2 = wctx.getImageData(0, 0, ww, wh).data;
+    const hist = new Float64Array(256);
+    for (let i = 0; i < n; i++) hist[d2[i * 4]]++;
+    T = otsu(hist, n) + (6 - detail) * 4;
+    T = Math.max(30, Math.min(245, T));
+    for (let i = 0; i < n; i++) bin[i] = d2[i * 4] < T ? 1 : 0;
+  } else {
+    // grayscale
+    const gray = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      gray[i] = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2];
+    }
 
-  const bin = hysteresis(dog, ww, wh, hi, lo);
+    // difference of Gaussians: a pixel darker than its surroundings is a line
+    const r1 = Math.max(1, Math.round(workMax / (opts.blur1 || 420)));
+    const r2 = Math.max(2, Math.round(workMax / (opts.blur2 || (130 - 40 * dt))));
+    const b1 = gaussBlur(gray, ww, wh, r1);
+    const b2 = gaussBlur(gray, ww, wh, r2);
+    const dog = new Float32Array(n);
+    for (let i = 0; i < n; i++) dog[i] = b2[i] - b1[i];
+
+    // thresholds from the distribution of positive response
+    const pos = [];
+    for (let i = 0; i < n; i += 5) if (dog[i] > 0) pos.push(dog[i]);
+    pos.sort((a, b) => a - b);
+    const pick = (q) => (pos.length ? pos[Math.min(pos.length - 1, Math.floor(pos.length * q))] : 0);
+    const hiK = opts.hiK || (1.35 - 0.5 * dt);
+    const hi = Math.max(2.0, pick(opts.hiQ == null ? 0.82 : opts.hiQ) * hiK);
+    const lo = Math.max(1.2, hi * 0.45);
+    T = hi;
+    const hb = hysteresis(dog, ww, wh, hi, lo);
+    for (let i = 0; i < n; i++) bin[i] = hb[i];
+  }
   for (let y = 0; y < wh; y++) {
     for (let x = 0; x < ww; x++) {
       if (x < 2 || y < 2 || x >= ww - 2 || y >= wh - 2) bin[y * ww + x] = 0;
