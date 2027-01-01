@@ -171,7 +171,12 @@ export class SketchRenderer {
     this.wideBrush = wide;
     this.regionData = buildRegions(a.lineMap, a.workW, a.workH);
     const labels = this.regionData.labels;
-    const regions = this.regionData.regions.slice().sort((p, q) => q.area - p.area);
+    const bandH = Math.max(24, Math.round(a.workH / 7));
+    const regions = this.regionData.regions.slice().sort((p, q) => {
+      const by = Math.floor((p.y0 + p.y1) / 2 / bandH), bq = Math.floor((q.y0 + q.y1) / 2 / bandH);
+      if (by !== bq) return by - bq;
+      return p.x0 - q.x0;
+    });
     const cl = [];
     let cx = null, cy = null;
     const minArea = 12;
