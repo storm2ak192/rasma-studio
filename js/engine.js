@@ -411,20 +411,53 @@ export function analyzeImage(source, opts = {}) {
   const linked = linkStrokes(rawFlat, gap);
 
   const minLen = opts.minLenPx || (55 - 37 * dt);
-  const strokes = [];
+  let strokes = [];
   for (const pts of linked) {
     if (pts.length < 4) continue;
     // simplify, smooth, simplify again: the pen follows a clean curve
     const a = rdp(pointsOf(pts), eps);
     let flat = [];
     for (const q of a) flat.push(q[0], q[1]);
-    flat = chaikin(flat, 2);
-    const b = rdp(pointsOf(flat), eps * 0.6);
+    flat = chaikin(flat, 3);
+    const b = rdp(pointsOf(flat), eps * 0.5);
     const out = [];
     for (const q of b) out.push(q[0], q[1]);
     const len = polyLen(out);
     if (len < minLen) continue;
     strokes.push({ pts: out, len, strength: 0 });
+  }
+
+  // ---- density filter: drop short lines that sit in crowded areas (hatching)
+  {
+    const cell = Math.max(3, Math.round(workMax / 110));
+    const gw = Math.ceil(ww / cell) + 1, gh = Math.ceil(wh / cell) + 1;
+    const occ = new Uint16Array(gw * gh);
+    const stamp = (st, delta) => {
+      const q = st.pts;
+      for (let i = 0; i < q.length; i += 2) {
+        const gx = Math.min(gw - 1, Math.floor(q[i] / cell));
+        const gy = Math.min(gh - 1, Math.floor(q[i + 1] / cell));
+        occ[gy * gw + gx] += delta;
+      }
+    };
+    for (const st of strokes) stamp(st, 1);
+    const longLine = (0.22 + 0.03 * dt) * Math.max(ww, wh);
+    const crowdMax = 6 + Math.round(4 * (1 - dt));
+    const keep = [];
+    for (const st of strokes) {
+      if (st.len >= longLine) { keep.push(st); continue; }
+      const q = st.pts;
+      let sum = 0, cnt = 0;
+      for (let i = 0; i < q.length; i += 2) {
+        const gx = Math.min(gw - 1, Math.floor(q[i] / cell));
+        const gy = Math.min(gh - 1, Math.floor(q[i + 1] / cell));
+        sum += occ[gy * gw + gx]; cnt++;
+      }
+      const avg = cnt ? sum / cnt : 1;
+      if (avg <= crowdMax) keep.push(st);
+      else stamp(st, -1);
+    }
+    strokes = keep;
   }
 
   // longer lines first: silhouettes before detail
@@ -434,6 +467,8 @@ export function analyzeImage(source, opts = {}) {
     workW: ww,
     workH: wh,
     imageData: imgData,
+    source,
+    lineMap: bin,
     strokes,
     lineCount: strokes.length,
     threshold: T,

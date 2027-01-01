@@ -15,6 +15,34 @@ function hash2(x, y, s) {
   return h - Math.floor(h);
 }
 
+function buildRegions(lineMap, w, h) {
+  const n = w * h;
+  const labels = new Int32Array(n).fill(-1);
+  const regions = [];
+  const stack = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (lineMap[i] || labels[i] !== -1) continue;
+    const id = regions.length;
+    let sp = 0;
+    stack[sp++] = i;
+    labels[i] = id;
+    let area = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+    while (sp) {
+      const p = stack[--sp];
+      const x = p % w, y = (p - x) / w;
+      area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && !lineMap[p - 1] && labels[p - 1] === -1) { labels[p - 1] = id; stack[sp++] = p - 1; }
+      if (x < w - 1 && !lineMap[p + 1] && labels[p + 1] === -1) { labels[p + 1] = id; stack[sp++] = p + 1; }
+      if (y > 0 && !lineMap[p - w] && labels[p - w] === -1) { labels[p - w] = id; stack[sp++] = p - w; }
+      if (y < h - 1 && !lineMap[p + w] && labels[p + w] === -1) { labels[p + w] = id; stack[sp++] = p + w; }
+    }
+    regions.push({ id, area, x0, y0, x1, y1, w: x1 - x0 + 1, h: y1 - y0 + 1 });
+  }
+  return { labels, regions };
+}
+
 export class PathPlayer {
   constructor(segs) {
     this.segs = segs;
@@ -118,15 +146,18 @@ export class SketchRenderer {
 
     // ---- colour layers
     this.brush = Math.max(18, Math.round(a.workW / 12));
-    this.colorLow = makeCanvas(a.workW, a.workH);
+    // full-resolution colour source so the painted result stays sharp
+    this.colorLow = makeCanvas(this.W, this.H);
     {
       const c = this.colorLow.getContext('2d');
+      c.imageSmoothingQuality = 'high';
       if (this.opts.mode === 'gray' && 'filter' in c) c.filter = 'grayscale(1)';
-      c.drawImage(this.analysis.imageData ? (() => {
+      if (a.source) c.drawImage(a.source, 0, 0, this.W, this.H);
+      else if (this.analysis.imageData) {
         const t = makeCanvas(a.workW, a.workH);
         t.getContext('2d').putImageData(this.analysis.imageData, 0, 0);
-        return t;
-      })() : null, 0, 0);
+        c.drawImage(t, 0, 0, this.W, this.H);
+      }
     }
     this.maskLow = makeCanvas(a.workW, a.workH);
     this.maskCtx = this.maskLow.getContext('2d');
@@ -135,31 +166,52 @@ export class SketchRenderer {
     this.maskCtx.strokeStyle = '#fff';
     this.patch = makeCanvas(1, 1);
 
-    // ---- colour path: paint along the drawn lines first, then sweep the page
-    const cl = [];
-    for (const seg of sk) cl.push({ kind: seg.kind, x0: seg.x0, y0: seg.y0, x1: seg.x1, y1: seg.y1 });
-    // brush-stroke fill: short overlapping strokes in ragged bands, not full-width bars
-    const wide = Math.max(30, Math.round(a.workW / 8));
+    // ---- colour path: fill the closed areas the lines made, biggest first
+    const wide = Math.max(24, Math.round(a.workW / 9));
     this.wideBrush = wide;
-    const step = wide * 0.58;
-    const segLen = wide * 2.1;
-    let dir = 1, cx = null, cy = null;
-    const pad = wide * 0.7;
-    for (let y = wide * 0.3; y <= a.workH + wide * 0.5; y += step) {
-      const yy = y + (hash2(y, 1, 3) - 0.5) * wide * 0.5;
-      let x = dir > 0 ? -pad : a.workW + pad;
-      const xEnd = dir > 0 ? a.workW + pad : -pad;
-      while (dir > 0 ? x < xEnd : x > xEnd) {
-        const nx = dir > 0 ? Math.min(xEnd, x + segLen) : Math.max(xEnd, x - segLen);
-        const ay = yy + (hash2(x, y, 7) - 0.5) * wide * 0.5;
-        const by = yy + (hash2(nx, y, 11) - 0.5) * wide * 0.5;
-        if (cx !== null) cl.push({ kind: 'move', x0: cx, y0: cy, x1: x, y1: ay });
-        cl.push({ kind: 'draw', x0: x, y0: ay, x1: nx, y1: by, wide: true });
-        cx = nx; cy = by;
-        x = nx;
+    this.regionData = buildRegions(a.lineMap, a.workW, a.workH);
+    const labels = this.regionData.labels;
+    const regions = this.regionData.regions.slice().sort((p, q) => q.area - p.area);
+    const cl = [];
+    let cx = null, cy = null;
+    const minArea = 12;
+    for (const r of regions) {
+      if (r.area < minArea) continue;
+      const bw = Math.max(5, Math.min(wide, Math.min(r.w, r.h) + 2));
+      const rowStep = Math.max(2, Math.min(r.h, Math.round(bw * 0.65)));
+      const runs = [];
+      for (let y = r.y0; y <= r.y1; y += rowStep) {
+        const row = [];
+        let st = -1;
+        for (let x = r.x0; x <= r.x1 + 1; x++) {
+          const inside = x <= r.x1 && labels[y * a.workW + x] === r.id;
+          if (inside && st < 0) st = x;
+          else if (!inside && st >= 0) { row.push([st, x - 1, y]); st = -1; }
+        }
+        if (runs.length % 2 === 1) row.reverse();
+        for (const seg of row) runs.push(seg);
       }
-      dir = -dir;
+      for (const [x0, x1, y] of runs) {
+        if (cx !== null) cl.push({ kind: 'move', x0: cx, y0: cy, x1: x0, y1: y });
+        cl.push({ kind: 'draw', x0, y0: y, x1, y1: y, wide: true, w: bw, region: r.id });
+        cx = x1; cy = y;
+      }
     }
+    // final sweep: make sure every area gets painted (nothing left white)
+    {
+      const sw = Math.round(wide * 1.5);
+      const rowStep = Math.max(3, Math.round(sw * 0.75));
+      let dir = 1, sx = null, sy = null;
+      for (let y = rowStep * 0.5; y <= a.workH + sw * 0.5; y += rowStep) {
+        const x0 = dir > 0 ? -sw * 0.5 : a.workW + sw * 0.5;
+        const x1 = dir > 0 ? a.workW + sw * 0.5 : -sw * 0.5;
+        if (sx !== null) cl.push({ kind: 'move', x0: sx, y0: sy, x1: x0, y1: y });
+        cl.push({ kind: 'draw', x0, y0: y, x1, y1: y, wide: true, w: sw, region: -2 });
+        sx = x1; sy = y;
+        dir = -dir;
+      }
+    }
+    this.regionsById = new Map(regions.map((r) => [r.id, r]));
     this.color = new PathPlayer(cl);
     this.colorSpeed = this.colorDur > 0 && this.color.total > 0 ? this.color.total / this.colorDur : 0;
 
@@ -181,6 +233,53 @@ export class SketchRenderer {
   get duration() { return this.totalDur; }
 
   paintPieces(pieces) {
+    if (!pieces.length) return;
+    const groups = new Map();
+    for (const p of pieces) {
+      const k = p[5];
+      let list = groups.get(k);
+      if (!list) groups.set(k, list = []);
+      list.push(p);
+    }
+    for (const [rid, list] of groups) this.paintGroup(rid, list);
+  }
+
+  regionMaskFor(r) {
+    const key = r ? r.id : -2;
+    if (this._maskRegionId === key && this._maskCanvas) return this._maskCanvas;
+    const a = this.analysis;
+    if (!r) {
+      const cv = makeCanvas(a.workW, a.workH);
+      const cx = cv.getContext('2d');
+      const id = cx.createImageData(a.workW, a.workH);
+      const lm = a.lineMap;
+      for (let i = 0; i < lm.length; i++) {
+        if (!lm[i]) { const j = i * 4; id.data[j] = 255; id.data[j + 1] = 255; id.data[j + 2] = 255; id.data[j + 3] = 255; }
+      }
+      cx.putImageData(id, 0, 0);
+      this._maskRegionId = key; this._maskCanvas = cv;
+      return cv;
+    }
+    const bw = r.x1 - r.x0 + 1, bh = r.y1 - r.y0 + 1;
+    const cv = makeCanvas(bw, bh);
+    const cx = cv.getContext('2d');
+    const id = cx.createImageData(bw, bh);
+    const labels = this.regionData.labels;
+    for (let y = r.y0; y <= r.y1; y++) {
+      for (let x = r.x0; x <= r.x1; x++) {
+        if (labels[y * a.workW + x] === r.id) {
+          const i = ((y - r.y0) * bw + (x - r.x0)) * 4;
+          id.data[i] = 255; id.data[i + 1] = 255; id.data[i + 2] = 255; id.data[i + 3] = 255;
+        }
+      }
+    }
+    cx.putImageData(id, 0, 0);
+    this._maskRegionId = key;
+    this._maskCanvas = cv;
+    return cv;
+  }
+
+  paintGroup(rid, pieces) {
     if (!pieces.length) return;
     const a = this.analysis;
     const defB = this.brush;
@@ -224,21 +323,34 @@ export class SketchRenderer {
     const bx1 = Math.ceil(Math.min(a.workW, x1 + pad)), by1 = Math.ceil(Math.min(a.workH, y1 + pad));
     if (bx1 <= bx0 || by1 <= by0) return;
     const bw = bx1 - bx0, bh = by1 - by0;
+    const s = this.scale;
+    const pbw = Math.max(1, Math.round(bw * s)), pbh = Math.max(1, Math.round(bh * s));
     const p = this.patch;
-    if (p.width < bw || p.height < bh) {
-      p.width = Math.max(p.width, bw);
-      p.height = Math.max(p.height, bh);
+    if (p.width < pbw || p.height < pbh) {
+      p.width = Math.max(p.width, pbw);
+      p.height = Math.max(p.height, pbh);
     }
     const pctx = p.getContext('2d');
     pctx.setTransform(1, 0, 0, 1, 0, 0);
     pctx.globalCompositeOperation = 'source-over';
     pctx.clearRect(0, 0, p.width, p.height);
-    pctx.drawImage(this.colorLow, bx0, by0, bw, bh, 0, 0, bw, bh);
+    pctx.imageSmoothingQuality = 'high';
+    pctx.drawImage(this.colorLow, bx0 * s, by0 * s, bw * s, bh * s, 0, 0, pbw, pbh);
     pctx.globalCompositeOperation = 'destination-in';
-    pctx.drawImage(this.maskLow, bx0, by0, bw, bh, 0, 0, bw, bh);
+    pctx.drawImage(this.maskLow, bx0, by0, bw, bh, 0, 0, pbw, pbh);
+    if (rid === -2) {
+      const rm = this.regionMaskFor(null);
+      pctx.drawImage(rm, 0, 0, a.workW, a.workH, -bx0 * s, -by0 * s, a.workW * s, a.workH * s);
+    } else if (rid >= 0) {
+      const region = this.regionsById.get(rid);
+      if (region) {
+        const rm = this.regionMaskFor(region);
+        const rw = region.x1 - region.x0 + 1, rh = region.y1 - region.y0 + 1;
+        pctx.drawImage(rm, 0, 0, rw, rh, (region.x0 - bx0) * s, (region.y0 - by0) * s, rw * s, rh * s);
+      }
+    }
     pctx.globalCompositeOperation = 'source-over';
-    const s = this.scale;
-    this.colCtx.drawImage(p, 0, 0, bw, bh, bx0 * s, by0 * s, bw * s + 1, bh * s + 1);
+    this.colCtx.drawImage(p, 0, 0, pbw, pbh, bx0 * s, by0 * s, pbw, pbh);
   }
 
   drawFrame(t) {
@@ -283,7 +395,8 @@ export class SketchRenderer {
       const cT = Math.min(t - this.sketchDur, this.colorDur);
       const pieces = [];
       this.color.seekTo(cT * this.colorSpeed, (ax, ay, bx, by, seg) => {
-        pieces.push([ax, ay, bx, by, seg && seg.wide ? this.wideBrush : this.brush]);
+        const w = seg && seg.wide ? (seg.w || this.wideBrush) : this.brush;
+        pieces.push([ax, ay, bx, by, w, seg && seg.region != null ? seg.region : -1]);
       });
       this.paintPieces(pieces);
       colorMoving = this.color.d < this.color.total;
