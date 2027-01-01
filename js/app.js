@@ -210,7 +210,8 @@ async function download() {
     if (String(err && err.message) === 'cancelled') {
       console.warn('render cancelled');
     } else {
-      alert('حصلت مشكلة في الرندر: ' + (err && err.message ? err.message : err));
+      state.lastError = String(err && err.message ? err.message : err);
+      alert('حصلت مشكلة في الرندر: ' + state.lastError);
       console.error(err);
     }
   } finally {
