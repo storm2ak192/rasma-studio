@@ -358,7 +358,7 @@ export function analyzeImage(source, opts = {}) {
     const d2 = wctx.getImageData(0, 0, ww, wh).data;
     const hist = new Float64Array(256);
     for (let i = 0; i < n; i++) hist[d2[i * 4]]++;
-    T = otsu(hist, n) + (6 - detail) * 4;
+    T = otsu(hist, n) + (detail - 6) * 5;
     T = Math.max(30, Math.min(245, T));
     for (let i = 0; i < n; i++) bin[i] = d2[i * 4] < T ? 1 : 0;
   } else {
@@ -402,7 +402,8 @@ export function analyzeImage(source, opts = {}) {
   const raw = traceSkeleton(bin, ww, wh, 4);
   const eps = Math.max(0.7, workMax / 700);
   // join broken pieces before filtering: fewer, longer, connected lines
-  const gap = opts.gapPx || (40 - 22 * dt);
+  const isLine = !!(opts.lineArt && opts.lineArt.gray);
+  const gap = opts.gapPx || (isLine ? (6 + 10 * dt) : (40 - 22 * dt));
   const rawFlat = raw.map((pts) => {
     const flat = [];
     for (const q of pts) flat.push(q[0], q[1]);
@@ -410,7 +411,7 @@ export function analyzeImage(source, opts = {}) {
   });
   const linked = linkStrokes(rawFlat, gap);
 
-  const minLen = opts.minLenPx || (55 - 37 * dt);
+  const minLen = opts.minLenPx || (isLine ? (26 - 16 * dt) : (100 - 80 * dt));
   let strokes = [];
   for (const pts of linked) {
     if (pts.length < 4) continue;
@@ -441,8 +442,8 @@ export function analyzeImage(source, opts = {}) {
       }
     };
     for (const st of strokes) stamp(st, 1);
-    const longLine = (0.22 + 0.03 * dt) * Math.max(ww, wh);
-    const crowdMax = 6 + Math.round(4 * (1 - dt));
+    const longLine = (0.46 - 0.26 * dt) * Math.max(ww, wh);
+    const crowdMax = 2 + Math.round(8 * dt);
     const keep = [];
     for (const st of strokes) {
       if (st.len >= longLine) { keep.push(st); continue; }

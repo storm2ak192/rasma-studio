@@ -252,9 +252,9 @@ export class SketchRenderer {
       const cv = makeCanvas(a.workW, a.workH);
       const cx = cv.getContext('2d');
       const id = cx.createImageData(a.workW, a.workH);
-      const lm = a.lineMap;
-      for (let i = 0; i < lm.length; i++) {
-        if (!lm[i]) { const j = i * 4; id.data[j] = 255; id.data[j + 1] = 255; id.data[j + 2] = 255; id.data[j + 3] = 255; }
+      for (let i = 0; i < a.workW * a.workH; i++) {
+        const j = i * 4;
+        id.data[j] = 255; id.data[j + 1] = 255; id.data[j + 2] = 255; id.data[j + 3] = 255;
       }
       cx.putImageData(id, 0, 0);
       this._maskRegionId = key; this._maskCanvas = cv;
@@ -408,7 +408,14 @@ export class SketchRenderer {
     ctx.fillStyle = this.opts.bg || '#ffffff';
     ctx.fillRect(0, 0, W, H);
     if (this.colorDur > 0) ctx.drawImage(this.colored, 0, 0);
-    ctx.drawImage(this.ink, 0, 0);
+    const inkEnd = this.sketchDur + this.colorDur;
+    let inkAlpha = 1;
+    if (this.colorDur > 0 && t > inkEnd - 0.6) inkAlpha = Math.max(0, 1 - (t - (inkEnd - 0.6)) / 0.6);
+    if (inkAlpha > 0) {
+      ctx.globalAlpha = inkAlpha;
+      ctx.drawImage(this.ink, 0, 0);
+      ctx.globalAlpha = 1;
+    }
 
     const handEnd = this.sketchDur + this.colorDur;
     const inSketch = t <= this.sketchDur;
