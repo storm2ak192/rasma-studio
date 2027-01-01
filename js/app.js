@@ -1,7 +1,7 @@
 // app.js — UI + orchestration
 import { analyzeImage, orderStrokes } from './engine.js';
 import { SketchRenderer } from './render.js';
-import { loadHands, HAND_VARIANTS } from './hands.js';
+import { getHandSet, HAND_OPTIONS } from './hands.js';
 import { exportMp4, exportWebm, hasWebCodecs } from './encode.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,7 +12,8 @@ const state = {
   analysis: null,
   strokes: [],
   hands: null,
-  handId: 'light',
+  handId: 'cartoon-light',
+  hand: null,
   mode: 'color',
   detail: 6,
   order: 'auto',
@@ -73,12 +74,12 @@ function renderOpts() {
     ink,
     fadeOut: state.fadeOut,
     showHand: true,
-    handScale: 0.58,
+    handScale: 0.44,
   };
 }
 
-function handFor(id) {
-  return state.hands ? state.hands[id] || state.hands.light : null;
+function handFor() {
+  return state.hand;
 }
 
 // ---------------------------------------------------------------- analysis
@@ -110,7 +111,7 @@ function buildPreview(autoplay = true) {
     strokes: state.strokes,
     width: w,
     opts: renderOpts(),
-    hand: handFor(state.handId),
+    hand: handFor(),
   });
   state.preview = preview;
   const stage = $('stage');
@@ -171,7 +172,7 @@ async function download() {
     strokes: state.strokes,
     width: w,
     opts: renderOpts(),
-    hand: handFor(state.handId),
+    hand: handFor(),
   });
 
   const started = performance.now();
@@ -272,15 +273,24 @@ function setChipGroup(id, value, onChange) {
 }
 
 async function init() {
-  // hand options
+  // hand options, grouped: cartoon / realistic
   const sel = $('handSelect');
-  for (const v of HAND_VARIANTS) {
+  const groups = new Map();
+  for (const opt of HAND_OPTIONS) {
+    let g = groups.get(opt.group);
+    if (!g) {
+      g = document.createElement('optgroup');
+      g.label = opt.group;
+      groups.set(opt.group, g);
+      sel.appendChild(g);
+    }
     const o = document.createElement('option');
-    o.value = v.id;
-    o.textContent = v.name;
-    sel.appendChild(o);
+    o.value = opt.id;
+    o.textContent = opt.name;
+    g.appendChild(o);
   }
-  state.hands = await loadHands().catch((e) => { console.error(e); return null; });
+  sel.value = state.handId;
+  state.hand = await getHandSet(state.handId).catch((e) => { console.error(e); return null; });
 
   $('fileInput').addEventListener('change', (e) => handleFile(e.target.files[0]));
 
@@ -292,8 +302,9 @@ async function init() {
     if (f) handleFile(f);
   });
 
-  sel.addEventListener('change', () => {
+  sel.addEventListener('change', async () => {
     state.handId = sel.value;
+    state.hand = await getHandSet(state.handId).catch((e) => { console.error(e); return null; });
     buildPreview(true);
   });
 

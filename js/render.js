@@ -80,6 +80,8 @@ export class SketchRenderer {
     this.scale = this.W / a.workW;
     this.H = Math.max(2, Math.round(a.workH * this.scale));
     this.hand = cfg.hand || null;
+    this.pencil = this.hand ? this.hand.pencil : null;
+    this.brushTool = this.hand ? this.hand.brush : null;
 
     this.out = makeCanvas(this.W, this.H);
     this.ctx = this.out.getContext('2d');
@@ -115,7 +117,7 @@ export class SketchRenderer {
     this.sketchSpeed = this.sketch.total / this.sketchDur;
 
     // ---- colour layers
-    this.brush = Math.max(16, Math.round(a.workW / 16));
+    this.brush = Math.max(18, Math.round(a.workW / 12));
     this.colorLow = makeCanvas(a.workW, a.workH);
     {
       const c = this.colorLow.getContext('2d');
@@ -136,7 +138,7 @@ export class SketchRenderer {
     // ---- colour path: paint along the drawn lines first, then sweep the page
     const cl = [];
     for (const seg of sk) cl.push({ kind: seg.kind, x0: seg.x0, y0: seg.y0, x1: seg.x1, y1: seg.y1 });
-    const wide = Math.max(28, Math.round(a.workW / 9));
+    const wide = Math.max(34, Math.round(a.workW / 7));
     this.wideBrush = wide;
     const step = wide * 0.8;
     let dir = 1, cx = null, cy = null;
@@ -286,22 +288,26 @@ export class SketchRenderer {
     ctx.drawImage(this.ink, 0, 0);
 
     const handEnd = this.sketchDur + this.colorDur;
-    if (this.hand && this.opts.showHand !== false && t < handEnd + 0.2) {
-      const player = (t <= this.sketchDur) ? this.sketch : this.color;
+    const inSketch = t <= this.sketchDur;
+    const tool = inSketch ? this.pencil : this.brushTool;
+    if (tool && this.opts.showHand !== false && t < handEnd + 0.2) {
+      const player = inSketch ? this.sketch : this.color;
       const pos = player.pos;
-      const moving = t <= this.sketchDur ? this.sketch.d < this.sketch.total : colorMoving;
+      const moving = inSketch ? this.sketch.d < this.sketch.total : colorMoving;
       if (pos) {
         let target = 0;
-        if (moving) target = Math.max(-0.34, Math.min(0.34, wrapAngle(pos.angle - BASE_AXIS)));
+        if (moving) target = Math.max(-0.34, Math.min(0.34, wrapAngle(pos.angle - tool.axis)));
         this.handAngle += (target - this.handAngle) * 0.35;
-        const sprite = this.hand.canvas;
-        const handW = (this.opts.handScale || 0.62) * W;
+        const sprite = tool.canvas;
+        const handW = (tool.scale || this.opts.handScale || 0.44) * W;
         const s = handW / sprite.width;
-        const tipX = this.hand.tipX * s, tipY = this.hand.tipY * s;
+        const tipX = tool.tipX * s, tipY = tool.tipY * s;
         const alpha = t > handEnd ? Math.max(0, 1 - (t - handEnd) / 0.2) : 1;
         ctx.globalAlpha = alpha;
         ctx.save();
-        ctx.translate(pos.x * this.scale, pos.y * this.scale);
+        const hx = Math.max(0.04 * this.analysis.workW, Math.min(this.analysis.workW * 0.96, pos.x));
+        const hy = Math.max(0.04 * this.analysis.workH, Math.min(this.analysis.workH * 0.96, pos.y));
+        ctx.translate(hx * this.scale, hy * this.scale);
         ctx.rotate(this.handAngle);
         ctx.drawImage(sprite, -tipX, -tipY, sprite.width * s, sprite.height * s);
         ctx.restore();

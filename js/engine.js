@@ -38,6 +38,124 @@ function boxBlur(src, w, h, r) {
   return out;
 }
 
+
+function gaussBlur(src, w, h, r) {
+  let out = src;
+  for (let i = 0; i < 3; i++) out = boxBlur(out, w, h, r);
+  return out;
+}
+
+// Canny-style hysteresis: keep weak pixels only where they connect to strong ones
+function hysteresis(dog, w, h, hi, lo) {
+  const n = w * h;
+  const bin = new Uint8Array(n);
+  const stack = new Int32Array(n);
+  let sp = 0;
+  for (let i = 0; i < n; i++) {
+    if (dog[i] >= hi) { bin[i] = 1; stack[sp++] = i; }
+  }
+  while (sp > 0) {
+    const i = stack[--sp];
+    const y = (i / w) | 0, x = i - y * w;
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy; if (yy < 0 || yy >= h) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx; if (xx < 0 || xx >= w) continue;
+        const j = yy * w + xx;
+        if (!bin[j] && dog[j] >= lo) { bin[j] = 1; stack[sp++] = j; }
+      }
+    }
+  }
+  return bin;
+}
+
+function strokeLen(pts) {
+  let len = 0;
+  for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
+  return len;
+}
+
+// join stroke ends that sit close together and point the same way
+function linkStrokes(strokes, maxGap) {
+  const list = strokes.map((pts) => ({ pts: pts.slice() }));
+  const endInfo = (pts) => ({
+    s: [pts[0], pts[1]],
+    e: [pts[pts.length - 2], pts[pts.length - 1]],
+  });
+  const dirOf = (pts, atEnd) => {
+    const n = pts.length;
+    const k = Math.min(6, n - 2);
+    if (atEnd) return [pts[n - 2] - pts[n - 2 - k], pts[n - 1] - pts[n - 1 - k]];
+    return [pts[0] - pts[k], pts[1] - pts[k + 1]];
+  };
+  const rev = (pts) => {
+    const out = new Array(pts.length);
+    for (let i = 0; i < pts.length; i += 2) {
+      out[pts.length - 2 - i] = pts[i];
+      out[pts.length - 1 - i] = pts[i + 1];
+    }
+    return out;
+  };
+  let changed = true, pass = 0;
+  while (changed && pass++ < 5) {
+    changed = false;
+    for (let i = 0; i < list.length; i++) {
+      if (!list[i]) continue;
+      const A = list[i].pts;
+      const ends = [['e', A[A.length - 2], A[A.length - 1]], ['s', A[0], A[1]]];
+      let best = null, bestScore = Infinity;
+      for (let j = 0; j < list.length; j++) {
+        if (i === j || !list[j]) continue;
+        const B = list[j].pts;
+        const bends = [['s', B[0], B[1]], ['e', B[B.length - 2], B[B.length - 1]]];
+        for (const [ae, ax, ay] of ends) {
+          for (const [be, bx, by] of bends) {
+            const d = Math.hypot(bx - ax, by - ay);
+            if (d > maxGap) continue;
+            // direction check: the two ends should continue into each other
+            const da = dirOf(A, ae === 'e');
+            const db = dirOf(B, be === 's');
+            const la = Math.hypot(da[0], da[1]) || 1;
+            const lb = Math.hypot(db[0], db[1]) || 1;
+            const cos = (da[0] * db[0] + da[1] * db[1]) / (la * lb);
+            if (cos < 0.15) continue;
+            const score = d - cos * maxGap * 0.6;
+            if (score < bestScore) { bestScore = score; best = { j, ae, be }; }
+          }
+        }
+      }
+      if (!best) continue;
+      const B = list[best.j].pts;
+      let first = A, second = B;
+      if (best.ae === 's') first = rev(A);
+      if (best.be === 'e') second = rev(B);
+      const joined = first.concat(second);
+      list[i].pts = joined;
+      list[best.j] = null;
+      changed = true;
+    }
+  }
+  return list.filter(Boolean).map((o) => o.pts);
+}
+
+function chaikin(pts, iters) {
+  let cur = pts;
+  for (let it = 0; it < iters; it++) {
+    const n = cur.length / 2;
+    if (n < 3) return cur;
+    const out = [cur[0], cur[1]];
+    for (let i = 0; i < n - 1; i++) {
+      const x0 = cur[i * 2], y0 = cur[i * 2 + 1];
+      const x1 = cur[i * 2 + 2], y1 = cur[i * 2 + 3];
+      out.push(x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25);
+      out.push(x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75);
+    }
+    out.push(cur[cur.length - 2], cur[cur.length - 1]);
+    cur = out;
+  }
+  return cur;
+}
+
 // ---------------------------------------------------------------- Zhang-Suen thinning
 function thin(bin, w, h) {
   const img = bin;
@@ -166,6 +284,12 @@ function rdp(pts, eps) {
   return out;
 }
 
+function pointsOf(flat) {
+  const out = [];
+  for (let i = 0; i < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
+  return out;
+}
+
 function polyLen(pts) {
   let len = 0;
   for (let i = 2; i < pts.length; i += 2) {
@@ -205,44 +329,61 @@ export function analyzeImage(source, opts = {}) {
   }
 
   // difference of Gaussians: a pixel darker than its surroundings is a line
-  const r1 = Math.max(1, Math.round(workMax / 540));
-  const r2 = Math.max(2, Math.round(workMax / 190));
-  const b1 = boxBlur(gray, ww, wh, r1);
-  const b2 = boxBlur(gray, ww, wh, r2);
+  const dt = Math.max(0, Math.min(1, (detail - 1) / 9));
+  const r1 = Math.max(1, Math.round(workMax / (opts.blur1 || 420)));
+  const r2 = Math.max(2, Math.round(workMax / (opts.blur2 || (130 - 40 * dt))));
+  const b1 = gaussBlur(gray, ww, wh, r1);
+  const b2 = gaussBlur(gray, ww, wh, r2);
   const dog = new Float32Array(n);
   for (let i = 0; i < n; i++) dog[i] = b2[i] - b1[i];
 
-  // threshold from the distribution of positive response
+  // thresholds from the distribution of positive response
   const pos = [];
   for (let i = 0; i < n; i += 5) if (dog[i] > 0) pos.push(dog[i]);
   pos.sort((a, b) => a - b);
   const pick = (q) => (pos.length ? pos[Math.min(pos.length - 1, Math.floor(pos.length * q))] : 0);
-  const detailK = 1.35 - detail * 0.09; // detail 1 -> 1.26, detail 10 -> 0.45
-  let T = Math.max(1.6, pick(0.72) * detailK);
+  const hiK = opts.hiK || (1.35 - 0.5 * dt);
+  const hi = Math.max(2.0, pick(opts.hiQ == null ? 0.82 : opts.hiQ) * hiK);
+  const lo = Math.max(1.2, hi * 0.45);
+  const T = hi;
 
-  const bin = new Uint8Array(n);
-  let count = 0;
-  for (let y = 1; y < wh - 1; y++) {
-    for (let x = 1; x < ww - 1; x++) {
-      const i = y * ww + x;
-      if (dog[i] > T) { bin[i] = 1; count++; }
+  const bin = hysteresis(dog, ww, wh, hi, lo);
+  for (let y = 0; y < wh; y++) {
+    for (let x = 0; x < ww; x++) {
+      if (x < 2 || y < 2 || x >= ww - 2 || y >= wh - 2) bin[y * ww + x] = 0;
     }
   }
+  let count = 0;
+  for (let i = 0; i < n; i++) if (bin[i]) count++;
 
   thin(bin, ww, wh);
 
   const raw = traceSkeleton(bin, ww, wh, 4);
   const eps = Math.max(0.7, workMax / 700);
-  const minLen = Math.max(6, workMax * (0.014 + (6 - Math.min(6, detail)) * 0.002));
-  const strokes = [];
-  for (const pts of raw) {
-    const simp = rdp(pts, eps);
-    if (simp.length < 2) continue;
+  // join broken pieces before filtering: fewer, longer, connected lines
+  const gap = opts.gapPx || (40 - 22 * dt);
+  const rawFlat = raw.map((pts) => {
     const flat = [];
-    for (const q of simp) flat.push(q[0], q[1]);
-    const len = polyLen(flat);
+    for (const q of pts) flat.push(q[0], q[1]);
+    return flat;
+  });
+  const linked = linkStrokes(rawFlat, gap);
+
+  const minLen = opts.minLenPx || (55 - 37 * dt);
+  const strokes = [];
+  for (const pts of linked) {
+    if (pts.length < 4) continue;
+    // simplify, smooth, simplify again: the pen follows a clean curve
+    const a = rdp(pointsOf(pts), eps);
+    let flat = [];
+    for (const q of a) flat.push(q[0], q[1]);
+    flat = chaikin(flat, 2);
+    const b = rdp(pointsOf(flat), eps * 0.6);
+    const out = [];
+    for (const q of b) out.push(q[0], q[1]);
+    const len = polyLen(out);
     if (len < minLen) continue;
-    strokes.push({ pts: flat, len, strength: 0 });
+    strokes.push({ pts: out, len, strength: 0 });
   }
 
   // longer lines first: silhouettes before detail
