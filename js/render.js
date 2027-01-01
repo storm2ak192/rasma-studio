@@ -138,17 +138,26 @@ export class SketchRenderer {
     // ---- colour path: paint along the drawn lines first, then sweep the page
     const cl = [];
     for (const seg of sk) cl.push({ kind: seg.kind, x0: seg.x0, y0: seg.y0, x1: seg.x1, y1: seg.y1 });
-    const wide = Math.max(34, Math.round(a.workW / 7));
+    // brush-stroke fill: short overlapping strokes in ragged bands, not full-width bars
+    const wide = Math.max(30, Math.round(a.workW / 8));
     this.wideBrush = wide;
-    const step = wide * 0.8;
+    const step = wide * 0.58;
+    const segLen = wide * 2.1;
     let dir = 1, cx = null, cy = null;
-    for (let y = wide * 0.35; y <= a.workH + wide * 0.5; y += step) {
-      const yy = y + (hash2(y, 1, 3) - 0.5) * wide * 0.4;
-      const x0 = dir > 0 ? -wide * 0.55 : a.workW + wide * 0.55;
-      const x1 = dir > 0 ? a.workW + wide * 0.55 : -wide * 0.55;
-      if (cx !== null) cl.push({ kind: 'move', x0: cx, y0: cy, x1: x0, y1: yy });
-      cl.push({ kind: 'draw', x0, y0: yy, x1, y1: yy, wide: true });
-      cx = x1; cy = yy;
+    const pad = wide * 0.7;
+    for (let y = wide * 0.3; y <= a.workH + wide * 0.5; y += step) {
+      const yy = y + (hash2(y, 1, 3) - 0.5) * wide * 0.5;
+      let x = dir > 0 ? -pad : a.workW + pad;
+      const xEnd = dir > 0 ? a.workW + pad : -pad;
+      while (dir > 0 ? x < xEnd : x > xEnd) {
+        const nx = dir > 0 ? Math.min(xEnd, x + segLen) : Math.max(xEnd, x - segLen);
+        const ay = yy + (hash2(x, y, 7) - 0.5) * wide * 0.5;
+        const by = yy + (hash2(nx, y, 11) - 0.5) * wide * 0.5;
+        if (cx !== null) cl.push({ kind: 'move', x0: cx, y0: cy, x1: x, y1: ay });
+        cl.push({ kind: 'draw', x0: x, y0: ay, x1: nx, y1: by, wide: true });
+        cx = nx; cy = by;
+        x = nx;
+      }
       dir = -dir;
     }
     this.color = new PathPlayer(cl);
@@ -193,7 +202,8 @@ export class SketchRenderer {
 
     // 1. grow the mask, feathered with three passes
     const mctx = this.maskCtx;
-    const passes = [[1.0, 0.4], [0.78, 0.45], [0.5, 0.8]];
+    const passes = [[1.0, 1.0], [0.72, 1.0]];
+    if ('shadowBlur' in mctx) { mctx.shadowColor = '#fff'; mctx.shadowBlur = Math.max(2, defB * 0.22); }
     for (const [k, alpha] of passes) {
       mctx.globalAlpha = alpha;
       for (const [w, list] of buckets) {
